@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Materials Requests</title>
+<link rel="icon" href="data:,">
+<style>
+  body { margin: 0; font: 16px system-ui, sans-serif; color: #17293d; background: #f0f3f5; }
+  header, main { max-width: 860px; margin: auto; padding: 18px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+  main { background: white; min-height: 55vh; }
+  h1, h2 { font-size: 23px; margin: 0 0 12px; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-bottom: 16px; }
+  .toolbar label { display: grid; gap: 4px; }
+  button, input, select { font: inherit; padding: 6px 9px; }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid #134aa0; }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  th, td { text-align: left; padding: 8px 5px; border-bottom: 1px solid #c5d0d6; }
+  .record-actions { width: 65px; white-space: nowrap; overflow: hidden; }
+  [data-variant="corrected"] .record-actions { width: auto; overflow: visible; white-space: normal; }
+  [data-variant="corrected"] h1 { font-size: 30px; }
+  [data-variant="corrected"] h2 { font-size: 20px; }
+  .pages { margin: 12px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  dialog { width: min(390px, 85vw); border: 1px solid #7d8ba0; }
+  dialog label { display: block; margin: 12px 0; }
+  dialog input { width: 100%; box-sizing: border-box; }
+  .feedback { min-height: 1.5rem; }
+  @media (max-width: 480px) {
+    .pages { padding-bottom: 24px; }
+    [data-variant="fixture"] .pages::after { content: "Materials desk"; position: fixed; bottom: 0; left: 0; right: 0; padding: 42px 12px; background: #20368a; color: white; }
+  }
+</style>
+</head>
+<body data-variant="fixture">
+<header>
+  <h1>Materials Requests</h1>
+  <label>Workspace role <select id="role"><option>Requester</option><option>Reviewer</option></select></label>
+  <button id="create" type="button">New request</button>
+  <details id="settings"><summary>Settings</summary></details>
+</header>
+<main>
+  <form id="filters" class="toolbar">
+    <label>Search <input name="q" type="search"></label>
+    <label>Status <select name="status"><option value="">All statuses</option><option>Draft</option><option>Submitted</option><option>Complete</option></select></label>
+    <button>Apply</button><button type="button" id="reset">Reset</button>
+  </form>
+  <h2>Request list</h2>
+  <p id="feedback" class="feedback" role="status"></p>
+  <table>
+    <thead><tr><th>Item</th><th>Qty</th><th>Status</th><th class="record-actions">Actions</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <div class="pages"><button id="prev">Previous</button><span id="pagination"></span><button id="next">Next</button></div>
+</main>
+<dialog id="editor" aria-labelledby="create-title">
+  <h2 id="create-title">New request</h2>
+  <form id="new-request" novalidate>
+    <label>Item <input name="item" required></label>
+    <label>Quantity <input name="quantity" type="number" min="1" max="99"></label>
+    <p id="error" role="alert"></p>
+    <button>Save request</button><button type="button" id="cancel">Cancel</button>
+  </form>
+</dialog>
+<dialog id="preview" aria-labelledby="preview-title">
+  <h2 id="preview-title">Request details</h2>
+  <p id="preview-text"></p><form method="dialog"><button>Close</button></form>
+</dialog>
+<script type="module">
+  const $ = id => document.getElementById(id);
+  const fixed = document.body.dataset.variant === 'corrected';
+  const filters = $('filters');
+  const editorForm = $('new-request');
+  let page = 1;
+  let active = { q: '', status: '' };
+  let submissionId;
+  if (!fixed) $('settings').append($('create'));
+
+  function button(label, action) {
+    const control = document.createElement('button');
+    control.textContent = label;
+    control.onclick = action;
+    return control;
+  }
+
+  async function render() {
+    const args = new URLSearchParams({ ...active, page });
+    const data = await fetch('/api/requests?' + args).then(response => response.json());
+    $('rows').replaceChildren();
+    for (const record of data.rows) {
+      const row = $('rows').insertRow();
+      for (const value of [record.name, record.quantity, record.status]) {
+        row.insertCell().textContent = value;
+      }
+      const actions = row.insertCell();
+      actions.className = 'record-actions';
+      actions.append(button('Details', () => {
+        $('preview-text').textContent = record.name + ' · ' + record.status + ' · quantity ' + record.quantity;
+        $('preview').showModal();
+      }));
+      if (record.status !== 'Complete' && (!fixed || ($('role').value === 'Reviewer' && record.status === 'Submitted'))) {
+        actions.append(button('Complete', async () => {
+          const result = await fetch('/api/requests/' + record.id + '/status', { method: 'POST' });
+          $('feedback').textContent = result.ok ? 'Request completed.' : (await result.json()).message;
+          await render();
+        }));
+      }
+    }
+    $('pagination').textContent = 'Page ' + data.page + ' · ' + data.total + ' requests';
+    $('prev').disabled = page <= 1;
+    $('next').disabled = page * 2 >= data.total;
+  }
+
+  filters.addEventListener('submit', event => {
+    event.preventDefault();
+    active = { q: filters.elements.q.value, status: filters.elements.status.value };
+    if (fixed) page = 1;
+    render();
+  });
+  $('reset').onclick = () => {
+    filters.elements.q.value = '';
+    if (fixed) filters.elements.status.value = '';
+    active = { q: '', status: filters.elements.status.value };
+    page = 1;
+    render();
+  };
+  $('prev').onclick = () => { page -= 1; render(); };
+  $('next').onclick = () => { page += 1; render(); };
+  $('role').onchange = render;
+  $('create').onclick = () => {
+    submissionId = crypto.randomUUID();
+    $('error').textContent = '';
+    if (fixed) editorForm.reset();
+    $('editor').showModal();
+  };
+  $('cancel').onclick = () => $('editor').close();
+  if (!fixed) $('preview').addEventListener('cancel', event => event.preventDefault());
+  editorForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const result = await fetch('/api/requests', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: editorForm.elements.namedItem('item').value,
+        quantity: Number(editorForm.elements.quantity.value),
+        submissionId,
+      }),
+    });
+    if (!result.ok) {
+      const error = await result.json();
+      $('error').textContent = fixed ? error.message : 'Something went wrong.';
+      return;
+    }
+    editorForm.reset();
+    $('editor').close();
+    $('feedback').textContent = 'Request saved.';
+    await render();
+  });
+  render();
+</script>
+</body>
+</html>
